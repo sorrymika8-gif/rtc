@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实时小队卡牌战斗切片</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./src/main.js" defer></script>
+</head>
+<body>
+  <main class="app-shell">
+    <section class="arena-frame" aria-label="2.5D战场">
+      <canvas id="battleCanvas" width="1400" height="780"></canvas>
+    </section>
+
+    <section class="card-dock" aria-label="手牌与资源">
+      <div class="dock-meter">
+        <div class="meter-item">抽牌 <strong id="deckCount">0</strong></div>
+        <div class="meter-item">弃牌 <strong id="discardCount">0</strong></div>
+        <div class="meter-item">手牌 <strong id="handCount">0/7</strong></div>
+        <div class="cost-meter">
+          <span>cost</span>
+          <strong id="costText">4.0 / 4.0</strong>
+          <div class="cost-bar"><i id="costFill"></i></div>
+        </div>
+        <div class="dock-actions">
+          <button id="pauseButton" type="button">暂停</button>
+          <button id="restartButton" type="button">重开</button>
+        </div>
+      </div>
+      <div id="handCards" class="hand-cards"></div>
+    </section>
+  </main>
+</body>
+</html>
