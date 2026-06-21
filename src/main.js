@@ -2,12 +2,17 @@ const canvas = document.querySelector("#battleCanvas");
 const context = canvas.getContext("2d");
 
 const elements = {
+  cardDock: document.querySelector("#cardDock"),
   deckCount: document.querySelector("#deckCount"),
   discardCount: document.querySelector("#discardCount"),
   handCount: document.querySelector("#handCount"),
+  modeText: document.querySelector("#modeText"),
   costText: document.querySelector("#costText"),
   costFill: document.querySelector("#costFill"),
   handCards: document.querySelector("#handCards"),
+  factPanel: document.querySelector("#factPanel"),
+  intentButton: document.querySelector("#intentButton"),
+  redrawButton: document.querySelector("#redrawButton"),
   pauseButton: document.querySelector("#pauseButton"),
   restartButton: document.querySelector("#restartButton")
 };
@@ -30,6 +35,9 @@ const roleName = {
 
 const costMax = 4;
 const costRegen = 0.45;
+const redrawCost = 1.0;
+const backlineDiveRange = 18;
+const backlineDiveRadius = 6;
 const worldBounds = { minX: 18, maxX: 84, minY: 22, maxY: 76 };
 const twoPi = Math.PI * 2;
 
@@ -41,6 +49,7 @@ let view = { width: 1400, height: 780, deviceRatio: 1, scale: 1, originX: 700, o
 let lastFrameTime = 0;
 let intervalLoopActive = false;
 let handRenderKey = "";
+let hudRenderKey = "";
 
 function resetGame() {
   heroes = createHeroes();
@@ -53,10 +62,12 @@ function resetGame() {
     cost: costMax,
     deck: buildDeck(),
     hand: [],
-    discard: [],
-    drawTimer: 0.65,
-    drawInterval: 2.3,
-    handLimit: 7,
+    handLimit: 5,
+    bulletTime: false,
+    bulletReason: "none",
+    selectedCardUid: null,
+    dragCard: null,
+    ignoreNextClick: false,
     event: null,
     eventLock: 0,
     actionFocus: null,
@@ -66,7 +77,8 @@ function resetGame() {
     screenShake: 0
   };
   handRenderKey = "";
-  shuffle(state.deck);
+  hudRenderKey = "";
+  setupOpeningHand();
   renderHud(true);
 }
 
@@ -109,27 +121,98 @@ function createUnit(config) {
 
 function buildDeck() {
   const cards = [
-    createCard("steel-wall", "tank", "ultimate", "钢壁宣言", 3.0, [], playSteelWall),
-    createCard("taunt", "tank", "active", "战吼嘲讽", 1.1, [], playTaunt),
-    createCard("shield-rush", "tank", "active", "盾阵推进", 1.0, [], playShieldRush),
-    createCard("brace", "tank", "timing", "架盾卸力", 0.8, ["tank-heavy"], playBrace),
-    createCard("parry", "tank", "timing", "弹反", 1.2, ["tank-heavy"], playParry),
-    createCard("final-dance", "fighter", "ultimate", "终幕连舞", 3.0, [], playFinalDance),
-    createCard("dash-slash", "fighter", "active", "突进斩", 1.0, [], playDashSlash),
-    createCard("pierce", "fighter", "active", "破甲刺击", 1.1, [], playPierce),
-    createCard("dodge", "fighter", "timing", "极限闪避", 0.8, ["duelist-lunge"], playDodge),
-    createCard("counter", "fighter", "timing", "侧身反打", 0.9, ["duelist-lunge"], playCounter),
-    createCard("execute", "fighter", "timing", "处决", 1.4, ["execute"], playExecute),
-    createCard("mass-heal", "priest", "ultimate", "群体圣疗", 2.8, [], playMassHeal),
-    createCard("quick-heal", "priest", "active", "快速治疗", 0.8, [], playQuickHeal),
-    createCard("barrier", "priest", "active", "光盾祝福", 1.0, [], playBarrier),
-    createCard("nova", "priest", "active", "神圣新星", 1.5, [], playHolyNova)
+    createCard("taunt", "tank", "active", "战吼牵制", 1.0, [], playTaunt, "control", "team"),
+    createCard("backline-dive", "fighter", "active", "大跳切后排", 1.4, [], playBacklineDive, "attack", "ground-area"),
+    createCard("barrier", "priest", "active", "光盾祝福", 1.0, [], playBarrier, "guard", "team"),
+    createCard("quick-heal", "priest", "active", "快速治疗", 0.8, [], playQuickHeal, "heal", "ally"),
+    createCard("pierce", "fighter", "active", "破甲刺击", 1.1, [], playPierce, "attack", "enemy"),
+    createCard("brace", "tank", "timing", "架盾卸力", 0.8, ["tank-heavy"], playBrace, "guard", "event"),
+    createCard("parry", "tank", "timing", "弹反", 1.2, ["tank-heavy"], playParry, "response", "event"),
+    createCard("dodge", "fighter", "timing", "极限闪避", 0.8, ["duelist-lunge"], playDodge, "response", "event"),
+    createCard("counter", "fighter", "timing", "侧身反打", 0.9, ["duelist-lunge"], playCounter, "response", "event"),
+    createCard("execute", "fighter", "timing", "处决", 1.4, ["execute"], playExecute, "attack", "event"),
+    createCard("steel-wall", "tank", "ultimate", "钢壁宣言", 3.0, [], playSteelWall, "guard", "team"),
+    createCard("mass-heal", "priest", "ultimate", "群体圣疗", 2.8, [], playMassHeal, "heal", "team")
   ];
   return cards.map((cardData, index) => ({ ...cardData, uid: `${cardData.id}-${index}` }));
 }
 
-function createCard(id, owner, kind, title, cost, windows, play) {
-  return { id, owner, kind, title, cost, windows, play };
+function createCard(id, owner, kind, title, cost, windows, play, tag, targeting) {
+  return { id, owner, kind, title, cost, windows, play, tag, targeting };
+}
+
+function setupOpeningHand() {
+  refillHand(false);
+  state.selectedCardUid = state.hand[0]?.uid || null;
+}
+
+function refillHand(free = false) {
+  while (state.hand.length < state.handLimit && state.deck.length > 0) {
+    const cardIndex = Math.floor(Math.random() * state.deck.length);
+    state.hand.push(state.deck.splice(cardIndex, 1)[0]);
+  }
+  if (free) addFloater("补齐", heroes.priest, roleColor.good);
+}
+
+function tryReplaceHand() {
+  if (state.paused || state.result) return;
+  if (!isDecisionOpen()) openBulletTime("replace");
+  if (state.hand.length > 0 && state.cost + 0.001 < redrawCost) return;
+  replaceHand(state.hand.length === 0);
+}
+
+function replaceHand(free = false) {
+  if (!free) state.cost = Math.max(0, state.cost - redrawCost);
+  state.deck.push(...state.hand);
+  state.hand = [];
+  refillHand(free);
+  state.selectedCardUid = state.hand[0]?.uid || null;
+  renderHud(true);
+}
+
+function selectCard(uid, forceHand = false) {
+  if (!state.hand.some(cardData => cardData.uid === uid)) return;
+  if (state.selectedCardUid === uid && !forceHand) return;
+  state.selectedCardUid = uid;
+  renderHud(forceHand);
+}
+
+function ensureSelectedCard() {
+  if (state.hand.some(cardData => cardData.uid === state.selectedCardUid)) return;
+  state.selectedCardUid = state.hand[0]?.uid || null;
+}
+
+function selectedCard() {
+  return state.hand.find(cardData => cardData.uid === state.selectedCardUid) || null;
+}
+
+function gainCost(amount) {
+  state.cost = clamp(state.cost + amount, 0, costMax);
+}
+
+function openBulletTime(reason = "manual") {
+  if (state.paused || state.result) return;
+  state.bulletTime = true;
+  state.bulletReason = reason;
+  renderHud(true);
+}
+
+function closeBulletTime() {
+  state.bulletTime = false;
+  state.bulletReason = "none";
+  renderHud(true);
+}
+
+function toggleBulletTime() {
+  if (state.bulletTime) {
+    closeBulletTime();
+    return;
+  }
+  openBulletTime("manual");
+}
+
+function isDecisionOpen() {
+  return Boolean(state.bulletTime || state.event);
 }
 
 function resizeCanvas() {
@@ -179,16 +262,20 @@ function update(delta) {
   updateEffects(delta);
   if (!state || state.paused || state.result) return;
 
-  const slowFactor = state.event ? 0.28 : state.actionFocus ? 0.22 : 1;
-  state.time += delta * slowFactor;
-  state.cost = clamp(state.cost + costRegen * delta, 0, costMax);
-  state.teamGuard = Math.max(0, state.teamGuard - delta);
+  const slowFactor = (state.event || state.bulletTime) ? 0.2 : 1;
+  const worldDelta = delta * slowFactor;
+  state.time += worldDelta;
+  if (!state.event && !state.bulletTime) {
+    state.cost = clamp(state.cost + costRegen * worldDelta, 0, costMax);
+  }
+  state.teamGuard = Math.max(0, state.teamGuard - worldDelta);
   state.eventLock = Math.max(0, state.eventLock - delta);
   state.screenShake = Math.max(0, state.screenShake - delta * 5);
-  updateActionFocus(delta);
-  const worldDelta = delta * slowFactor;
+  if (state.actionFocus) {
+    state.actionFocus.timer -= delta;
+    if (state.actionFocus.timer <= 0) state.actionFocus = null;
+  }
 
-  updateCards(worldDelta);
   updateBuffs(worldDelta);
   updateHeroSquad(worldDelta);
   updateEnemySquad(worldDelta);
@@ -196,24 +283,6 @@ function update(delta) {
   updateTimingEvent(delta);
   checkExecuteWindow();
   checkBattleEnd();
-}
-
-function updateActionFocus(delta) {
-  if (!state.actionFocus) return;
-  state.actionFocus.timer -= delta;
-  if (state.actionFocus.timer <= 0) {
-    state.actionFocus = null;
-  }
-}
-
-function updateCards(delta) {
-  if (state.hand.length >= state.handLimit || state.deck.length === 0) return;
-  state.drawTimer -= delta;
-  if (state.drawTimer <= 0) {
-    const cardIndex = Math.floor(Math.random() * state.deck.length);
-    state.hand.push(state.deck.splice(cardIndex, 1)[0]);
-    state.drawTimer = state.drawInterval;
-  }
 }
 
 function updateBuffs(delta) {
@@ -297,7 +366,7 @@ function updateCasterCast(delta) {
   if (cast.timer > 0) return;
   Object.values(heroes).forEach(hero => {
     if (isAlive(hero) && worldDistance(hero, cast) < cast.radius) {
-      damageHero(hero, 24, null, "#b99cff");
+      damageHero(hero, 38, null, "#b99cff");
     }
   });
   addRing(cast.worldX, cast.worldY, cast.radius, "#b99cff");
@@ -356,7 +425,7 @@ function enemySkill(enemy) {
     openTimingWindow({ type: "duelist-lunge", source: enemy, target: heroes.fighter, duration: 1.45, damage: 58 });
   }
   if (enemy.id === "caster") {
-    state.casterCast = { worldX: heroes.priest.worldX + 1, worldY: heroes.priest.worldY - 1, radius: 8.5, timer: 1.35 };
+    state.casterCast = { sourceId: enemy.id, worldX: heroes.priest.worldX + 1, worldY: heroes.priest.worldY - 1, radius: 9.2, timer: 2.9, duration: 2.9 };
     enemy.castFlash = 1;
   }
 }
@@ -364,6 +433,13 @@ function enemySkill(enemy) {
 function openTimingWindow(config) {
   if (state.event || state.eventLock > 0 || state.result) return false;
   if (!isAlive(config.source) || !isAlive(config.target)) return false;
+  if (!hasPlayableTimingCard(config.type)) {
+    config.source.castFlash = 1;
+    addRing(config.target.worldX, config.target.worldY, config.type === "tank-heavy" ? 7.8 : 6.2, roleColor.warning);
+    resolveTimingDefaultEvent(config, false);
+    state.eventLock = 0.5;
+    return false;
+  }
   state.event = { ...config, timer: config.duration };
   state.eventLock = 0.35;
   config.source.castFlash = 1;
@@ -371,16 +447,24 @@ function openTimingWindow(config) {
   return true;
 }
 
+function hasPlayableTimingCard(type) {
+  return state.hand.some(cardData => cardData.kind === "timing" && cardData.windows.includes(type) && state.cost + 0.001 >= cardData.cost);
+}
+
 function updateTimingEvent(delta) {
   if (!state.event) return;
   state.event.timer -= delta;
   if (state.event.timer > 0) return;
-  resolveTimingDefault();
+  resolveCurrentTimingDefault();
 }
 
-function resolveTimingDefault() {
+function resolveCurrentTimingDefault() {
   const event = state.event;
   if (!event) return;
+  resolveTimingDefaultEvent(event, true);
+}
+
+function resolveTimingDefaultEvent(event, shouldClose) {
   if (event.type === "tank-heavy") {
     damageHero(event.target, event.damage, event.source, roleColor.danger);
     state.screenShake = 1;
@@ -392,7 +476,7 @@ function resolveTimingDefault() {
   if (event.type === "execute" && event.target) {
     event.target.executeOffered = true;
   }
-  closeTimingWindow();
+  if (shouldClose) closeTimingWindow();
 }
 
 function closeTimingWindow() {
@@ -404,8 +488,9 @@ function checkExecuteWindow() {
   if (state.event || state.eventLock > 0 || state.result) return;
   const target = livingEnemies().find(enemy => !enemy.executeOffered && enemy.hp / enemy.maxHp <= 0.22);
   if (!target || !isAlive(heroes.fighter)) return;
-  target.executeOffered = true;
-  openTimingWindow({ type: "execute", source: heroes.fighter, target, duration: 1.55, damage: 0 });
+  if (openTimingWindow({ type: "execute", source: heroes.fighter, target, duration: 1.55, damage: 0 })) {
+    target.executeOffered = true;
+  }
 }
 
 function checkBattleEnd() {
@@ -481,17 +566,26 @@ function shieldHero(hero, amount) {
   addFloater(`盾 ${Math.round(amount)}`, hero, roleColor.warning);
 }
 
-function useCard(uid) {
+function useCard(uid, playContext = {}) {
   if (state.paused || state.result) return;
+  state.selectedCardUid = uid;
+  if (!isDecisionOpen()) {
+    openBulletTime("card");
+    return;
+  }
   const cardIndex = state.hand.findIndex(cardData => cardData.uid === uid);
   if (cardIndex < 0) return;
   const cardData = state.hand[cardIndex];
   if (!isPlayable(cardData)) return;
   state.cost = Math.max(0, state.cost - cardData.cost);
   state.hand.splice(cardIndex, 1);
-  state.discard.push(cardData);
+  state.deck.push(cardData);
   startCardFocus(cardData);
-  cardData.play(cardData);
+  cardData.play(cardData, playContext);
+  closeBulletTime();
+  if (state.hand.length === 0) refillHand(true);
+  state.selectedCardUid = state.hand[Math.min(cardIndex, state.hand.length - 1)]?.uid || null;
+  state.dragCard = null;
   renderHud(true);
 }
 
@@ -511,6 +605,11 @@ function startCardFocus(cardData) {
 }
 
 function isPlayable(cardData) {
+  if (!isDecisionOpen()) return false;
+  return canAfford(cardData);
+}
+
+function canAfford(cardData) {
   if (state.cost + 0.001 < cardData.cost) return false;
   if (cardData.kind !== "timing") return true;
   return Boolean(state.event && cardData.windows.includes(state.event.type));
@@ -572,6 +671,47 @@ function playFinalDance() {
   });
 }
 
+function playBacklineDive(cardData, playContext = {}) {
+  const caster = enemies.find(enemy => enemy.id === "caster" && isAlive(enemy));
+  const boss = enemies.find(enemy => enemy.id === "boss" && isAlive(enemy));
+  const fallbackTarget = caster || lowestEnemy();
+  const landing = playContext.worldPoint || fallbackTarget;
+  if (!landing) return;
+
+  const casterWasCasting = Boolean(caster && state.casterCast);
+  const frontControlled = Boolean(boss && (boss.taunted > 0 || boss.stun > 0));
+  const targets = livingEnemies().filter(enemy => worldDistance(enemy, landing) <= 7.2);
+  const affectedTargets = targets.length ? targets : fallbackTarget ? [fallbackTarget] : [];
+  const baseDamage = 50 + (casterWasCasting ? 34 : 0) + (frontControlled ? 22 : 0);
+  const defeatedCountBefore = affectedTargets.filter(isAlive).length;
+
+  heroes.fighter.worldX = clamp(landing.worldX, worldBounds.minX, worldBounds.maxX);
+  heroes.fighter.worldY = clamp(landing.worldY, worldBounds.minY, worldBounds.maxY);
+  heroes.fighter.dashTime = 0.32;
+  addRing(heroes.fighter.worldX, heroes.fighter.worldY, 4.8, roleColor.fighter);
+  affectedTargets.forEach(target => {
+    damageEnemy(target, baseDamage, heroes.fighter, roleColor.fighter);
+    addBeam(heroes.fighter, target, roleColor.fighter, 0.28);
+  });
+
+  if (casterWasCasting && caster && affectedTargets.includes(caster)) {
+    state.casterCast = null;
+    gainCost(0.45);
+    addFloater("打断 +cost", caster, roleColor.good);
+    addRing(caster.worldX, caster.worldY, 7.5, roleColor.good);
+  }
+
+  if (!frontControlled && boss) {
+    damageHero(heroes.fighter, 22, boss, roleColor.danger);
+    addFloater("被拦截", heroes.fighter, roleColor.danger);
+  }
+
+  if (defeatedCountBefore > affectedTargets.filter(isAlive).length) {
+    gainCost(0.6);
+    addFloater("击破 +cost", heroes.fighter, roleColor.good);
+  }
+}
+
 function playDashSlash() {
   const target = lowestEnemy();
   if (!target) return;
@@ -580,8 +720,8 @@ function playDashSlash() {
   addBeam(heroes.fighter, target, roleColor.fighter, 0.28);
 }
 
-function playPierce() {
-  const target = livingEnemies().find(enemy => enemy.id === "boss") || highestEnemy();
+function playPierce(cardData, playContext = {}) {
+  const target = playContext.targetUnit || livingEnemies().find(enemy => enemy.id === "boss") || highestEnemy();
   if (!target) return;
   target.vulnerable = 5.2;
   damageEnemy(target, 42, heroes.fighter, roleColor.fighter);
@@ -621,8 +761,8 @@ function playMassHeal() {
   addRing(heroes.priest.worldX, heroes.priest.worldY, 12, roleColor.good);
 }
 
-function playQuickHeal() {
-  healHero(lowestHero(), 74);
+function playQuickHeal(cardData, playContext = {}) {
+  healHero(playContext.targetUnit || lowestHero(), 74);
 }
 
 function playBarrier() {
@@ -645,8 +785,10 @@ function draw() {
   drawActionFocus();
   drawCasterWarning();
   drawTimingCue();
+  drawDragPreview();
   drawBeams();
   drawUnits();
+  drawCombatLabels();
   drawRings();
   drawParticles();
   drawFloaters();
@@ -879,11 +1021,131 @@ function drawTimingCue() {
   context.restore();
 }
 
+function drawDragPreview() {
+  const drag = state.dragCard;
+  if (!drag) return;
+  const cardData = state.hand.find(card => card.uid === drag.uid);
+  if (!cardData) return;
+  const canPlay = canAfford(cardData);
+
+  // Highlight all valid targets based on targeting type
+  if (cardData.targeting === "enemy") {
+    livingEnemies().forEach(enemy => {
+      const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+      const color = canPlay ? roleColor.danger : "#787878";
+      drawIsoEllipse(enemy.worldX, enemy.worldY, 5.5 + pulse * 1.2, 3.8 + pulse * 0.8,
+        colorAlpha(color, 0.1 + pulse * 0.08), colorAlpha(color, 0.5 + pulse * 0.2));
+    });
+  } else if (cardData.targeting === "ally") {
+    Object.values(heroes).filter(isAlive).forEach(hero => {
+      const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+      const color = canPlay ? roleColor.good : "#787878";
+      drawIsoEllipse(hero.worldX, hero.worldY, 5.5 + pulse * 1.2, 3.8 + pulse * 0.8,
+        colorAlpha(color, 0.1 + pulse * 0.08), colorAlpha(color, 0.5 + pulse * 0.2));
+    });
+  } else if (cardData.targeting === "ground-area" && isAlive(heroes[cardData.owner])) {
+    const actor = heroes[cardData.owner];
+    // Show full range circle
+    drawIsoEllipse(actor.worldX, actor.worldY, backlineDiveRange, backlineDiveRange * 0.62,
+      colorAlpha(roleColor.fighter, 0.04), colorAlpha(roleColor.fighter, 0.3));
+    // Highlight enemies in range as valid targets
+    livingEnemies().forEach(enemy => {
+      if (worldDistance(actor, enemy) <= backlineDiveRange) {
+        const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+        drawIsoEllipse(enemy.worldX, enemy.worldY, 4.5 + pulse * 1, 3.2 + pulse * 0.6,
+          colorAlpha(roleColor.fighter, 0.1 + pulse * 0.06), colorAlpha(roleColor.fighter, 0.5 + pulse * 0.2));
+      }
+    });
+    // Show landing preview if dragging over arena
+    if (drag.worldPoint) {
+      const color = drag.legal ? roleColor.fighter : roleColor.danger;
+      drawIsoEllipse(drag.worldPoint.worldX, drag.worldPoint.worldY, backlineDiveRadius, backlineDiveRadius * 0.62,
+        colorAlpha(color, 0.16), colorAlpha(color, 0.78));
+      const from = project(actor.worldX, actor.worldY, 1.2);
+      const to = project(drag.worldPoint.worldX, drag.worldPoint.worldY, 0.4);
+      context.save();
+      context.strokeStyle = colorAlpha(color, 0.72);
+      context.lineWidth = 2;
+      context.setLineDash([9, 7]);
+      context.beginPath();
+      context.moveTo(from.screenX, from.screenY);
+      context.lineTo(to.screenX, to.screenY);
+      context.stroke();
+      context.setLineDash([]);
+      context.restore();
+    }
+  } else if (["team", "self", "event"].includes(cardData.targeting)) {
+    // Draw a "release zone" highlight band above the hand area
+    const bounds = elements.handCards.getBoundingClientRect();
+    const canvasBounds = canvas.getBoundingClientRect();
+    const zoneTop = bounds.top - canvasBounds.top - 12;
+    const zoneBottom = bounds.top - canvasBounds.top + 4;
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+    const color = canPlay ? roleColor.good : "#787878";
+    context.save();
+    context.fillStyle = colorAlpha(color, 0.06 + pulse * 0.04);
+    context.fillRect(0, zoneTop, view.width, zoneBottom - zoneTop);
+    context.strokeStyle = colorAlpha(color, 0.4 + pulse * 0.2);
+    context.lineWidth = 2;
+    context.setLineDash([12, 8]);
+    context.beginPath();
+    context.moveTo(0, zoneTop);
+    context.lineTo(view.width, zoneTop);
+    context.moveTo(0, zoneBottom);
+    context.lineTo(view.width, zoneBottom);
+    context.stroke();
+    context.setLineDash([]);
+    context.restore();
+  }
+}
+
 function drawCasterWarning() {
   if (!state.casterCast) return;
   const cast = state.casterCast;
-  const ratio = clamp(cast.timer / 1.35, 0, 1);
+  const ratio = clamp(cast.timer / cast.duration, 0, 1);
+  const caster = enemies.find(enemy => enemy.id === cast.sourceId);
+  if (caster && isAlive(caster)) {
+    const from = project(caster.worldX, caster.worldY, caster.height + 1.5);
+    const to = project(cast.worldX, cast.worldY, 0.5);
+    context.save();
+    context.globalAlpha = 0.62;
+    context.strokeStyle = "#b99cff";
+    context.lineWidth = 2;
+    context.setLineDash([10, 8]);
+    context.beginPath();
+    context.moveTo(from.screenX, from.screenY);
+    context.lineTo(to.screenX, to.screenY);
+    context.stroke();
+    context.setLineDash([]);
+    context.restore();
+  }
   drawIsoEllipse(cast.worldX, cast.worldY, cast.radius, cast.radius * 0.62, `rgba(185, 156, 255, ${0.08 + ratio * 0.08})`, "rgba(185, 156, 255, 0.48)");
+}
+
+function drawCombatLabels() {
+  const boss = enemies.find(enemy => enemy.id === "boss" && isAlive(enemy));
+  const caster = enemies.find(enemy => enemy.id === "caster" && isAlive(enemy));
+  if (boss && boss.taunted > 0) drawUnitLabel(boss, "牵制", roleColor.tank);
+  if (caster && state.casterCast) drawUnitLabel(caster, "蓄力", "#b99cff");
+}
+
+function drawUnitLabel(unit, text, color) {
+  const position = project(unit.worldX, unit.worldY, unit.height + 5.2);
+  context.save();
+  context.font = "900 12px Inter, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  const width = context.measureText(text).width + 20;
+  context.fillStyle = "rgba(8, 10, 10, 0.72)";
+  context.strokeStyle = colorAlpha(color, 0.86);
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(position.screenX - width / 2, position.screenY - 12, width, 24, 7);
+  context.fill();
+  context.stroke();
+  context.fillStyle = "#f2f1e8";
+  context.fillText(text, position.screenX, position.screenY + 0.5);
+  context.restore();
 }
 
 function drawIsoEllipse(worldX, worldY, radiusX, radiusY, fillStyle, strokeStyle) {
@@ -1013,48 +1275,247 @@ function sprayParticles(worldX, worldY, color, amount) {
 }
 
 function renderHud(forceHand) {
-  elements.deckCount.textContent = state.deck.length;
-  elements.discardCount.textContent = state.discard.length;
-  elements.handCount.textContent = `${state.hand.length}/${state.handLimit}`;
-  elements.costText.textContent = `${state.cost.toFixed(1)} / ${costMax.toFixed(1)}`;
-  elements.costFill.style.width = `${clamp(state.cost / costMax, 0, 1) * 100}%`;
-  elements.pauseButton.textContent = state.paused ? "继续" : "暂停";
+  ensureSelectedCard();
+  const decisionOpen = isDecisionOpen();
+  const modeText = currentModeText();
+  const factPanelHtml = renderFactPanel();
+  const redrawDisabled = Boolean(state.paused || state.result || (decisionOpen && state.hand.length > 0 && state.cost + 0.001 < redrawCost));
+  const hudKey = [
+    state.deck.length,
+    0,
+    state.hand.length,
+    state.handLimit,
+    state.selectedCardUid || "none",
+    Math.floor(state.cost * 10),
+    modeText,
+    state.bulletTime ? "bullet" : "closed",
+    state.paused ? "paused" : "run",
+    state.result || "open",
+    redrawDisabled ? "redraw-off" : "redraw-on",
+    factPanelHtml
+  ].join("::");
+
+  if (forceHand || hudKey !== hudRenderKey) {
+    hudRenderKey = hudKey;
+    // deckCount / discardCount shielded — single deck concept
+    elements.deckCount.textContent = state.deck.length;
+    elements.discardCount.textContent = "";
+    elements.handCount.textContent = `${state.hand.length}/${state.handLimit}`;
+    elements.costText.textContent = `${state.cost.toFixed(1)} / ${costMax.toFixed(1)}`;
+    elements.costFill.style.width = `${clamp(state.cost / costMax, 0, 1) * 100}%`;
+    elements.modeText.textContent = modeText;
+    elements.intentButton.textContent = state.bulletTime ? "退出" : "审视";
+    elements.intentButton.disabled = Boolean(state.paused || state.result);
+    elements.redrawButton.textContent = `补换 ${redrawCost.toFixed(1)}`;
+    elements.redrawButton.disabled = redrawDisabled;
+    elements.pauseButton.textContent = state.paused ? "继续" : "暂停";
+    elements.factPanel.innerHTML = factPanelHtml;
+  }
   renderHandIfNeeded(forceHand);
+  syncSelectedCardClass();
+}
+
+function currentModeText() {
+  if (state.result === "victory") return "胜利";
+  if (state.result === "defeat") return "战败";
+  if (state.paused) return "暂停";
+  if (state.event) return "时机";
+  if (state.bulletTime) return "子弹";
+  if (state.actionFocus) return "演出";
+  return "实时";
+}
+
+function renderFactPanel() {
+  const cardData = selectedCard();
+  if (cardData) return renderSelectedCardPanel(cardData);
+
+  const caster = enemies.find(enemy => enemy.id === "caster" && isAlive(enemy));
+  const boss = enemies.find(enemy => enemy.id === "boss" && isAlive(enemy));
+  const casterText = caster
+    ? state.casterCast ? "苦修者正在蓄力" : `苦修者生命 ${healthPercent(caster)}%`
+    : "后排已清除";
+  const bossText = boss
+    ? boss.taunted > 0 || boss.stun > 0 ? "前排已被牵制" : "前排仍在保护后排"
+    : "前排已倒下";
+  const eventText = state.event ? `当前时机：${timingEventName(state.event.type)}` : "当前时机：无";
+  return `<strong>战场事实</strong>　${escapeHtml(casterText)}　/　${escapeHtml(bossText)}　/　${escapeHtml(eventText)}`;
+}
+
+function renderSelectedCardPanel(cardData) {
+  const cardIndex = state.hand.findIndex(item => item.uid === cardData.uid);
+  const typeName = cardData.kind === "ultimate" ? "大招" : cardData.kind === "timing" ? "时机" : "主动";
+  const playable = isPlayable(cardData);
+  const stateText = playable ? "可打出" : isDecisionOpen() ? "条件不足" : "子弹时间可打出";
+  const factsHtml = getCardFacts(cardData).map(renderDetailFact).join("");
+  return `
+    <div class="detail-card ${cardData.tag}">
+      <div class="detail-head">
+        <span>${cardIndex + 1} · ${escapeHtml(roleName[cardData.owner])} · ${typeName}</span>
+        <strong>${escapeHtml(cardData.title)}</strong>
+        <em>cost ${cardData.cost.toFixed(1)} / ${stateText}</em>
+      </div>
+      <div class="detail-facts">${factsHtml}</div>
+    </div>`;
+}
+
+function renderDetailFact(fact) {
+  return `<span class="detail-fact ${fact.tone || "neutral"}">${escapeHtml(fact.text)}</span>`;
 }
 
 function renderHandIfNeeded(forceHand) {
-  const key = [
+  // Don't re-render hand DOM while dragging — would destroy the dragging card element
+  if (state.dragCard && !forceHand) return;
+  const keyParts = [
     state.hand.map(cardData => cardData.uid).join("|"),
     state.event ? state.event.type : "none",
+    state.bulletTime ? "bullet" : "field",
+    state.casterCast ? "casting" : "no-cast",
+    enemies.map(enemy => `${enemy.id}:${Math.floor(enemy.hp / Math.max(1, enemy.maxHp) * 10)}:${enemy.taunted > 0 ? 1 : 0}:${enemy.stun > 0 ? 1 : 0}`).join("|"),
+    Object.values(heroes).map(hero => `${hero.id}:${Math.floor(hero.hp / Math.max(1, hero.maxHp) * 10)}:${Math.floor(hero.shield / 10)}`).join("|"),
     Math.floor(state.cost * 10),
     state.paused ? "paused" : "run",
     state.result || "open"
-  ].join("::");
+  ];
+  const key = keyParts.join("::");
   if (!forceHand && key === handRenderKey) return;
   handRenderKey = key;
   renderHand();
 }
 
 function renderHand() {
-  const cardHtml = state.hand.map(cardData => renderCard(cardData)).join("");
+  const cardHtml = state.hand.map((cardData, index) => renderCard(cardData, index)).join("");
   const emptyCount = Math.max(0, state.handLimit - state.hand.length);
-  const emptyHtml = Array.from({ length: emptyCount }, (_, index) => `<div class="empty-card">${index === 0 && state.deck.length ? "待抽" : ""}</div>`).join("");
+  const emptyHtml = Array.from({ length: emptyCount }, (_, index) => `<div class="empty-card">${index === 0 && state.deck.length ? "待补" : ""}</div>`).join("");
   elements.handCards.innerHTML = cardHtml + emptyHtml;
   elements.handCards.querySelectorAll(".card").forEach(button => {
-    button.addEventListener("click", () => useCard(button.dataset.uid));
+    button.addEventListener("mouseenter", () => selectCard(button.dataset.uid));
+    button.addEventListener("focus", () => selectCard(button.dataset.uid));
+    button.addEventListener("pointerdown", event => {
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      beginCardDrag(button.dataset.uid, event.pointerId);
+    });
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      if (state.ignoreNextClick) {
+        state.ignoreNextClick = false;
+        return;
+      }
+      // click only selects + enters bullet time, does NOT play
+      const cardData = state.hand.find(card => card.uid === button.dataset.uid);
+      if (cardData && !isPlayable(cardData) && isDecisionOpen()) return; // disabled in bullet time — no interaction
+      selectCard(button.dataset.uid, true);
+      if (!isDecisionOpen()) openBulletTime("card");
+    });
+  });
+  syncSelectedCardClass();
+}
+
+function syncSelectedCardClass() {
+  elements.handCards.querySelectorAll(".card").forEach(button => {
+    button.classList.toggle("selected", button.dataset.uid === state.selectedCardUid);
   });
 }
 
-function renderCard(cardData) {
+function renderCard(cardData, index) {
+  const decisionOpen = isDecisionOpen();
   const playable = isPlayable(cardData);
   const typeName = cardData.kind === "ultimate" ? "大招" : cardData.kind === "timing" ? "时机" : "主动";
-  const classes = ["card", cardData.owner, cardData.kind, playable ? "usable" : "disabled"];
+  // States: usable (in bullet time + playable), disabled (in bullet time but unplayable),
+  // peekable (not in bullet time, can afford), dim (not in bullet time, cannot afford)
+  const stateClass = playable ? "usable" : decisionOpen ? "disabled" : canAfford(cardData) ? "peekable" : "dim";
+  const selectedClass = cardData.uid === state.selectedCardUid ? "selected" : "";
+  const classes = ["card", cardData.owner, cardData.kind, cardData.tag, stateClass, selectedClass].filter(Boolean);
+  const style = fanCardStyle(index, state.hand.length);
   return `
-    <button class="${classes.join(" ")}" data-uid="${cardData.uid}" type="button" aria-label="${escapeHtml(cardData.title)}">
-      <div class="card-meta"><span>${escapeHtml(roleName[cardData.owner])}</span><span>${typeName}</span></div>
+    <button class="${classes.join(" ")}" style="${style}" data-uid="${cardData.uid}" type="button" aria-label="${escapeHtml(cardData.title)}">
+      <div class="card-cost-badge">${cardData.cost.toFixed(1)}</div>
+      <div class="card-face"><span>${cardSymbol(cardData)}</span></div>
       <div class="card-title">${escapeHtml(cardData.title)}</div>
-      <div class="card-cost">cost ${cardData.cost.toFixed(1)}</div>
+      <div class="card-kind">${escapeHtml(roleName[cardData.owner])} · ${typeName}</div>
     </button>`;
+}
+
+function fanCardStyle(index, total) {
+  const midpoint = (total - 1) / 2;
+  const offset = index - midpoint;
+  const tilt = clamp(offset * 4.5, -12, 12);
+  const rise = Math.max(0, 18 - Math.abs(offset) * 5);
+  const spread = clamp(offset * 4, -12, 12);
+  const zIndex = Math.round(100 - Math.abs(offset) * 4 + index);
+  return `--card-tilt:${tilt.toFixed(1)}deg;--card-rise:${rise.toFixed(1)}px;--card-spread:${spread.toFixed(1)}px;--card-z:${zIndex};`;
+}
+
+function cardSymbol(cardData) {
+  if (cardData.tag === "attack") return "攻";
+  if (cardData.tag === "guard") return "守";
+  if (cardData.tag === "heal") return "愈";
+  if (cardData.tag === "control") return "控";
+  if (cardData.tag === "response") return "应";
+  return "牌";
+}
+
+function getCardFacts(cardData) {
+  const boss = enemies.find(enemy => enemy.id === "boss" && isAlive(enemy));
+  const caster = enemies.find(enemy => enemy.id === "caster" && isAlive(enemy));
+  const lowestAlly = lowestHero();
+  const frontControlled = Boolean(boss && (boss.taunted > 0 || boss.stun > 0));
+  const casterCasting = Boolean(caster && state.casterCast);
+
+  if (cardData.id === "backline-dive") {
+    return [
+      { tone: casterCasting ? "good" : "neutral", text: casterCasting ? "苦修者正在蓄力" : caster ? `苦修者生命 ${healthPercent(caster)}%` : "后排已清除" },
+      { tone: frontControlled ? "good" : "danger", text: frontControlled ? "前排被坦克牵制" : "前排仍会拦截斗士" },
+      { tone: casterCasting && frontControlled ? "good" : !frontControlled ? "warn" : "neutral", text: casterCasting ? "命中可打断蓄力" : "命中造成后排爆发" }
+    ];
+  }
+
+  if (cardData.id === "taunt") {
+    return [
+      { tone: boss ? "good" : "neutral", text: boss ? `裂刃队长生命 ${healthPercent(boss)}%` : "前排已倒下" },
+      { tone: heroes.tank.shield > 30 ? "good" : "warn", text: `坦克护盾 ${Math.round(heroes.tank.shield)}` },
+      { tone: casterCasting ? "good" : "neutral", text: casterCasting ? "牵制后可保护切入" : "牵制会改变前排目标" }
+    ];
+  }
+
+  if (cardData.id === "barrier" || cardData.id === "steel-wall") {
+    return [
+      { tone: lowestAlly && lowestAlly.hp / lowestAlly.maxHp < 0.45 ? "good" : "neutral", text: lowestAlly ? `${lowestAlly.name}生命 ${healthPercent(lowestAlly)}%` : "小队无人存活" },
+      { tone: state.casterCast ? "warn" : "neutral", text: state.casterCast ? "场上有蓄力范围" : "当前无蓄力范围" },
+      { tone: state.teamGuard > 0 ? "good" : "neutral", text: state.teamGuard > 0 ? "团队减伤已存在" : "可补团队护盾" }
+    ];
+  }
+
+  if (cardData.id === "quick-heal" || cardData.id === "mass-heal") {
+    return [
+      { tone: lowestAlly && lowestAlly.hp / lowestAlly.maxHp < 0.5 ? "good" : "neutral", text: lowestAlly ? `${lowestAlly.name}生命 ${healthPercent(lowestAlly)}%` : "小队无人存活" },
+      { tone: state.event ? "warn" : "neutral", text: state.event ? `${timingEventName(state.event.type)}窗口中` : "当前无时机窗口" },
+      { tone: "neutral", text: "治疗不会打断敌方蓄力" }
+    ];
+  }
+
+  if (cardData.kind === "timing") {
+    return [
+      { tone: state.event && cardData.windows.includes(state.event.type) ? "good" : "danger", text: state.event ? `${timingEventName(state.event.type)}窗口` : "当前无时机窗口" },
+      { tone: state.event ? "warn" : "neutral", text: state.event ? "对应牌边缘高亮" : "等待敌方前摇" },
+      { tone: cardData.id === "parry" || cardData.id === "counter" ? "good" : "neutral", text: cardData.id === "parry" || cardData.id === "counter" ? "收益高，仍会承担少量风险" : "稳妥处理当前攻击" }
+    ];
+  }
+
+  if (cardData.id === "pierce") {
+    const target = boss || highestEnemy();
+    return [
+      { tone: target ? "good" : "neutral", text: target ? `目标 ${target.name}` : "无可攻击目标" },
+      { tone: target && target.vulnerable > 0 ? "good" : "neutral", text: target && target.vulnerable > 0 ? "目标已破甲" : "命中会施加破甲" },
+      { tone: casterCasting ? "warn" : "neutral", text: casterCasting ? "无法直接打断后排蓄力" : "适合压低前排血线" }
+    ];
+  }
+
+  return [
+    { tone: "neutral", text: `${roleName[cardData.owner]}行动牌` },
+    { tone: state.cost >= cardData.cost ? "good" : "danger", text: state.cost >= cardData.cost ? "cost 足够" : "cost 不足" },
+    { tone: "neutral", text: cardData.kind === "ultimate" ? "高消耗强效果" : "常规战术动作" }
+  ];
 }
 
 function project(worldX, worldY, elevation = 0) {
@@ -1063,6 +1524,164 @@ function project(worldX, worldY, elevation = 0) {
     screenY: view.originY + (worldX + worldY) * view.scale * 0.48 - elevation * view.scale,
     scale: view.scale
   };
+}
+
+function screenToWorld(clientX, clientY) {
+  const bounds = canvas.getBoundingClientRect();
+  const screenX = (clientX - bounds.left) * (view.width / Math.max(1, bounds.width));
+  const screenY = (clientY - bounds.top) * (view.height / Math.max(1, bounds.height));
+  const deltaX = (screenX - view.originX) / (view.scale * 0.9);
+  const deltaY = (screenY - view.originY) / (view.scale * 0.48);
+  return {
+    worldX: clamp((deltaY + deltaX) / 2, worldBounds.minX, worldBounds.maxX),
+    worldY: clamp((deltaY - deltaX) / 2, worldBounds.minY, worldBounds.maxY)
+  };
+}
+
+function isInsideArena(clientX, clientY) {
+  const bounds = canvas.getBoundingClientRect();
+  return clientX >= bounds.left && clientX <= bounds.right && clientY >= bounds.top && clientY <= bounds.bottom;
+}
+
+function isAboveHandArea(clientY) {
+  const bounds = elements.handCards.getBoundingClientRect();
+  return clientY < bounds.top + 8;
+}
+
+function closestUnitAtPoint(units, point, radius = 5) {
+  let bestUnit = null;
+  let bestDistance = Infinity;
+  units.filter(isAlive).forEach(unit => {
+    const distance = worldDistance(unit, point);
+    if (distance < bestDistance && distance <= radius + unit.radius) {
+      bestUnit = unit;
+      bestDistance = distance;
+    }
+  });
+  return bestUnit;
+}
+
+function beginCardDrag(uid, pointerId) {
+  if (state.paused || state.result) return;
+  const cardData = state.hand.find(card => card.uid === uid);
+  if (!cardData) return;
+  // press down immediately enters bullet time — no pre-check on cost/timing
+  state.selectedCardUid = uid;
+  if (!state.bulletTime) openBulletTime("drag");
+  state.dragCard = {
+    uid,
+    cardId: cardData.id,
+    targeting: cardData.targeting,
+    pointerId,
+    worldPoint: null,
+    targetUnit: null,
+    legal: false,
+    startX: 0,
+    startY: 0,
+    currentX: 0,
+    currentY: 0
+  };
+  // Add dragging class to the card DOM element
+  const cardEl = elements.handCards.querySelector(`.card[data-uid="${uid}"]`);
+  if (cardEl) {
+    cardEl.classList.add("dragging");
+  }
+  renderHud(false);
+}
+
+function updateCardDrag(clientX, clientY) {
+  const drag = state.dragCard;
+  if (!drag) return;
+  // Update card DOM position to follow mouse
+  drag.currentX = clientX;
+  drag.currentY = clientY;
+  const cardEl = elements.handCards.querySelector(`.card[data-uid="${drag.uid}"]`);
+  if (cardEl) {
+    cardEl.style.left = clientX + "px";
+    cardEl.style.top = clientY + "px";
+  }
+  const cardData = state.hand.find(card => card.uid === drag.uid);
+  if (!cardData) {
+    drag.worldPoint = null;
+    drag.targetUnit = null;
+    drag.legal = false;
+    return;
+  }
+
+  if (["team", "self", "event"].includes(cardData.targeting)) {
+    drag.worldPoint = null;
+    drag.targetUnit = null;
+    drag.legal = isAboveHandArea(clientY) && canAfford(cardData);
+    return;
+  }
+
+  if (!isInsideArena(clientX, clientY)) {
+    drag.worldPoint = null;
+    drag.targetUnit = null;
+    drag.legal = false;
+    return;
+  }
+
+  const point = screenToWorld(clientX, clientY);
+  drag.worldPoint = point;
+  drag.targetUnit = null;
+
+  if (cardData.targeting === "ground-area" && isAlive(heroes[cardData.owner])) {
+    drag.legal = worldDistance(heroes[cardData.owner], point) <= backlineDiveRange && canAfford(cardData);
+    return;
+  }
+
+  if (cardData.targeting === "enemy") {
+    drag.targetUnit = closestUnitAtPoint(livingEnemies(), point, 5.5);
+    drag.legal = Boolean(drag.targetUnit) && canAfford(cardData);
+    return;
+  }
+
+  if (cardData.targeting === "ally") {
+    drag.targetUnit = closestUnitAtPoint(Object.values(heroes), point, 5.5);
+    drag.legal = Boolean(drag.targetUnit) && canAfford(cardData);
+    return;
+  }
+
+  drag.legal = true;
+}
+
+function finishCardDrag(clientX, clientY) {
+  const drag = state.dragCard;
+  if (!drag) return;
+  updateCardDrag(clientX, clientY);
+  const { uid, worldPoint, targetUnit, legal } = drag;
+  // Remove dragging class
+  const cardEl = elements.handCards.querySelector(`.card[data-uid="${uid}"]`);
+  if (cardEl) {
+    cardEl.classList.remove("dragging");
+    cardEl.style.left = "";
+    cardEl.style.top = "";
+  }
+  state.dragCard = null;
+  state.ignoreNextClick = true;
+  const cardData = state.hand.find(card => card.uid === uid);
+  if (cardData && legal && canAfford(cardData)) {
+    useCard(uid, { worldPoint, targetUnit });
+  } else {
+    closeBulletTime();
+    renderHud(true);
+  }
+}
+
+function cancelCardDrag() {
+  if (!state.dragCard) return;
+  const uid = state.dragCard.uid;
+  const cardEl = elements.handCards.querySelector(`.card[data-uid="${uid}"]`);
+  if (cardEl) {
+    cardEl.classList.remove("dragging");
+    cardEl.style.left = "";
+    cardEl.style.top = "";
+  }
+  state.dragCard = null;
+  state.ignoreNextClick = true;
+  closeBulletTime();
+  renderHud(true);
 }
 
 function allUnits() {
@@ -1118,6 +1737,17 @@ function chooseHeroTarget(enemy) {
   return isAlive(heroes.tank) ? heroes.tank : livingHeroes[0];
 }
 
+function healthPercent(unit) {
+  return Math.round(clamp(unit.hp / unit.maxHp, 0, 1) * 100);
+}
+
+function timingEventName(type) {
+  if (type === "tank-heavy") return "重击";
+  if (type === "duelist-lunge") return "突袭";
+  if (type === "execute") return "处决";
+  return "未知";
+}
+
 function colorAlpha(hex, alpha) {
   const clean = hex.replace("#", "");
   const red = parseInt(clean.slice(0, 2), 16);
@@ -1126,12 +1756,7 @@ function colorAlpha(hex, alpha) {
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 }
 
-function shuffle(items) {
-  for (let index = items.length - 1; index > 0; index -= 1) {
-    const swapIndex = Math.floor(Math.random() * (index + 1));
-    [items[index], items[swapIndex]] = [items[swapIndex], items[index]];
-  }
-}
+// shuffle removed — single deck, no draw/discard split, no shuffle event
 
 function escapeHtml(value) {
   return String(value)
@@ -1148,12 +1773,46 @@ function clamp(value, min, max) {
 
 function bindEvents() {
   window.addEventListener("resize", resizeCanvas);
+  elements.intentButton.addEventListener("click", toggleBulletTime);
+  elements.redrawButton.addEventListener("click", tryReplaceHand);
   elements.pauseButton.addEventListener("click", () => {
     if (state.result) return;
     state.paused = !state.paused;
     renderHud(true);
   });
   elements.restartButton.addEventListener("click", resetGame);
+
+  // Global pointer events for card dragging — works even when card is position:fixed
+  window.addEventListener("pointermove", event => {
+    if (!state.dragCard || state.dragCard.pointerId !== event.pointerId) return;
+    updateCardDrag(event.clientX, event.clientY);
+  });
+  window.addEventListener("pointerup", event => {
+    if (!state.dragCard || state.dragCard.pointerId !== event.pointerId) return;
+    finishCardDrag(event.clientX, event.clientY);
+  });
+  window.addEventListener("pointercancel", event => {
+    if (!state.dragCard || state.dragCard.pointerId !== event.pointerId) return;
+    cancelCardDrag();
+  });
+
+  window.addEventListener("keydown", event => {
+    if (event.repeat || state.paused && event.key !== "Escape") return;
+    if (event.code === "Space") {
+      event.preventDefault();
+      toggleBulletTime();
+    }
+    if (event.key === "Escape" && state.dragCard) {
+      cancelCardDrag();
+      return;
+    }
+    if (event.key === "Escape" && state.bulletTime) {
+      closeBulletTime();
+    }
+    if (event.key.toLowerCase() === "r") {
+      tryReplaceHand();
+    }
+  });
 }
 
 if (!CanvasRenderingContext2D.prototype.roundRect) {
